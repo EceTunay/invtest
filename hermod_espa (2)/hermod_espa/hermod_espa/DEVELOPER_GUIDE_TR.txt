@@ -1,0 +1,64 @@
+MICNO İnverter Sürücü - Geliştirici Kılavuzu (Türkçe)
+===============================================
+
+Amaç
+-----
+Bu belge, projedeki ana dosyaların görevlerini, atölye testi sırasında hangi sabitlerin nereden değiştirileceğini, komutları gönderen fonksiyonların yerini, hata kodu okumayı ve çalışma akışını hızlıca özetlemek için hazırlandı.
+
+1) Dosya Görevleri (Kısa)
+- `include/inverter_config.h` : Tüm sabitler ve board-eşlemeleri (slave id, register adresleri, RS485 DE pini, `RS485_UART` macro, baud, timeout). (Dosya: include/inverter_config.h)
+- `src/modbus_rtu.cpp` : Modbus RTU temel fonksiyonları — CRC hesaplama, paket oluşturma, gönder/cevap alma, `modbus_write_single_register` ve `modbus_read_holding_registers`.
+- `src/inverter_driver.cpp` : Yüksek seviye API (inverter_init, inverter_start, inverter_stop, inverter_set_speed, inverter_read_speed, inverter_read_error). Bu fonksiyonlar Modbus helper'larını çağırır.
+- `src/retarget.c` : `printf`/stdout yönlendirmesi — `_write` implementasyonu ile çıktıyı `RS485_UART` üzerinden gönderir.
+- `src/main.cpp` : Test harness / Arduino örneği. `modbus_send_request_and_receive_impl` wrapper ve örnek test adımları (Start, Set Speed, Read Speed, Read Error, Stop).
+
+2) Sabit Bilgilerin Değiştirilmesi (Hangi dosya / nereden)
+- UART handle ismi (ör. `huart2`): `include/inverter_config.h` içindeki `RS485_UART` makrosunu değiştirin. (Dosya: include/inverter_config.h, satır civarı: RS485_UART tanımı).
+  - Örnek: `#define RS485_UART huart2`
+- RS485 DE/RE pinleri: `include/inverter_config.h` içindeki `RS485_DE_GPIO` ve `RS485_DE_PIN` tanımlarını güncelleyin. Ayrıca bu pinlerin initialization (HAL GPIO init) board init kodunda yapılmış olmalı.
+  - `modbus_rtu.cpp` içinde DE set/reset satırlarına bakabilirsiniz (DE set: `HAL_GPIO_WritePin(RS485_DE_GPIO, RS485_DE_PIN, GPIO_PIN_SET)` — dosya: src/modbus_rtu.cpp).
+- Baud Rate (BPS): `INVERTER_BAUD_RATE` sabitini `include/inverter_config.h` içinde güncelleyin ve HAL UART init'te aynı değeri kullanın.
+
+3) Komutların Konumu ve Kullanılan Register Adresleri
+- Start (motor başlatma): `inverter_start(uint8_t slave_id)` — dosya: src/inverter_driver.cpp
+  - Kullanılan register: `INV_REG_COMMAND` → `REG_COMMAND` = 0x2000
+  - Komut değeri: `INV_CMD_FORWARD` = 0x0001
+- Stop (durdurma): `inverter_stop(uint8_t slave_id, int slow_stop)` — dosya: src/inverter_driver.cpp
+  - Aynı register: `INV_REG_COMMAND` (0x2000)
+  - Komutlar: `INV_CMD_SLOW_STOP` = 0x0006 veya `INV_CMD_EMERGENCY_STOP` = 0x0005
+- Set Speed (hız ayarlama): `inverter_set_speed(uint8_t slave_id, int16_t speed)` — dosya: src/inverter_driver.cpp
+  - Kullanılan register: `INV_REG_SPEED_SET` → `REG_SPEED_SET` = 0x1000
+  - Hız sınırları: `INV_SPEED_MIN` / `INV_SPEED_MAX` (include/inverter_config.h)
+
+4) Hata Yönetimi
+- Hata register adresi: `REG_ERROR_CODE` = 0x8000 (alias `INV_REG_ERROR`). (include/inverter_config.h)
+- Hata okuma fonksiyonu: `inverter_read_error(uint8_t slave_id, inverter_error_t *err)` — dosya: src/inverter_driver.cpp
+  - Okunan 16-bit kod `inverter_error_t` enum'una çevrilir. Enum tanımları `include/inverter_config.h` içinde (ör. `INV_ERR_OVERCURRENT = 0x0002`, `INV_ERR_OVERTEMP = 0x000E`, `INV_ERR_OVERVOLTAGE = 0x0001`).
+
+5) Çalışma Akışının Adım Adım Özeti (Mantıksal)
+1. Sistem/board başlangıcı: HAL UART (ör. `huartX`) ve RS485 DE pini initialize edilir. `INVERTER_BAUD_RATE` ile UART yapılandırılır.
+2. `inverter_init(...)` çağrısı ile `modbus_init` içindeki timeout ve huart handle ayarlanır.
+3. Kullanıcı `inverter_set_speed` veya `inverter_start` gibi fonksiyonları çağırır.
+4. Bu fonksiyonlar, ilgili register adres ve değerleri kullanarak Modbus talep paketini oluşturur (ör. 0x06 Write Single Register paketleri). CRC `crc_cal_value` ile hesaplanır.
+5. `modbus_send_request_and_receive` çağrılır. STM32 dalında: önce DE = SET (sürücü mod), `HAL_UART_Transmit` ile paket gönderilir, kısa bir gecikme ile DE = RESET (alıcı moda geçiş), sonra `HAL_UART_Receive` ile cevap okunur.
+6. Alınan cevap `modbus_validate_response` ile CRC kontrolünden geçirilir ve yüksek seviye API sonucu döner.
+7. `printf` (veya Arduino `Serial`) ile sonuçlar terminale yazdırılır; STM32 için `_write` `src/retarget.c` üzerinden `RS485_UART` ile yönlendirildiğinden, terminal çıktınızı bu UART hattında görmelisiniz.
+
+6) Atölye Öncesi Hızlı Kontrol Listesi
+- `RS485_UART` macro doğru huart handle'a işaret ediyor mu? (`include/inverter_config.h`)
+- `RS485_DE_GPIO` ve `RS485_DE_PIN` board init içinde çıkış olarak ayarlı mı?
+- UART baud `INVERTER_BAUD_RATE` ile inverterin Pd-00 ayarı eşleşiyor mu?
+- Inverter slave id `SLAVE_ADDR` ile inverter Pd-02 eşleşiyor mu?
+
+7) Hızlı Örnek Değişiklik (pratik)
+- `RS485_UART`'ı `huart2` yapmak için `include/inverter_config.h` içinde:
+  - `#define RS485_UART huart2`
+- DE pinini GPIOB pin 6 yapmak için (örnek):
+  - `#define RS485_DE_GPIO GPIOB`
+  - `#define RS485_DE_PIN  GPIO_PIN_6`
+- Baud'ı 19200 yapmak için:
+  - `#define INVERTER_BAUD_RATE 19200`
+
+Dosya yolu: DEVELOPER_GUIDE_TR.txt (proje kökünde). Bu belgeyi doğrudan okuyup atölyede kullanabilirsiniz.
+
+İsterseniz bu dosyayı PDF'ye çevirip veya README içine kısaltıp ekleyebilirim. Hemen başka bir değişiklik yapmamı ister misiniz?

@@ -1,0 +1,13 @@
+{
+	"folders": [
+		{
+			"name": "hermod_test",
+			"path": "../hermod_test"
+		},
+		{
+			"name": "hermod_inventer_test",
+			"path": "."
+		}
+	],
+	"settings": {}
+}
